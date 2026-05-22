@@ -168,6 +168,8 @@ import { VoiceChat } from '../js/voice-chat.js';
 import { CardTableUI } from '../js/card-ui.js';
 import { AssetLibrary } from '../js/asset-library.js';
 import { roomState } from '../js/room-state.js';
+import { DiceSystem } from '../js/dice.js';
+import { FPSCamera } from '../js/fps-camera.js';
 
 // ── 全局状态 ──────────────────────────────────────────────
 const params = new URLSearchParams(location.search);
@@ -211,6 +213,11 @@ function getSurfaceY() { return worldData.surfaceY; }
 
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 150);
 camera.position.set(0, ISLAND_CENTER.y + 1.6, 5);
+
+// FPS 相机 + 骰子系统
+const fpsCam = new FPSCamera(camera, showToast, spawnTeleportBurst);
+fpsCam.setRendererDom(renderer.domElement);
+const diceSys = new DiceSystem(scene);
 
 // 模型组 — GLB 加载的模型也放到岛屿上
 const modelGroup = new THREE.Group();
@@ -258,37 +265,29 @@ function _rebuildWorld(config) {
   setTimeout(() => location.reload(), 800);
 }
 
-// ── FPS 相机控制 ──────────────────────────────────────────
-
-const keys = {};
-const PI_2 = Math.PI / 2;
-let yaw = 0, pitch = 0;
-let velocity = new THREE.Vector3();
-let isPointerLocked = false;
-let isJumping = false;
-let verticalVelocity = 0;
+// ── 快捷键 ────────────────────────────────────────────────
 
 window.addEventListener('keydown', e => {
   // 聊天输入框激活时不处理移动/快捷键
   const chatting = document.activeElement?.id === 'chat-input';
   if (!chatting) {
-    keys[e.code] = true;
+    fpsCam.keys[e.code] = true;
   }
-  if (e.code === 'KeyT' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyT' && fpsCam.isPointerLocked && !chatting) {
     e.preventDefault();
     chatUI.toggle();
   }
-  if (e.code === 'KeyE' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyE' && fpsCam.isPointerLocked && !chatting) {
     const active = editor.toggle();
     showToast(active ? '编辑模式: 开 — 左键放置 右键删除' : '编辑模式: 关');
   }
-  if (e.code === 'KeyG' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyG' && fpsCam.isPointerLocked && !chatting) {
     const grabbing = editor.grabToggle();
     const ch = document.getElementById('crosshair');
     if (ch) { ch.style.display = grabbing ? 'block' : 'none'; }
     showToast(grabbing ? '抓取模式: 开 — 左键拾取/放下 滚轮旋转' : '抓取模式: 关');
   }
-  if (e.code === 'KeyR' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyR' && fpsCam.isPointerLocked && !chatting) {
     if (editor.grabActive && editor.isGrabbing) {
       editor.rotateGrabbed();
       showToast('已旋转 45°');
@@ -298,17 +297,17 @@ window.addEventListener('keydown', e => {
       camera.getWorldDirection(dir);
       pos.addScaledVector(dir, 2);
       pos.y = getSurfaceY() + 0.5;
-      rollDiceAt(pos);
+      diceSys.rollAt(pos);
     }
   }
-  if (e.code === 'KeyB' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyB' && fpsCam.isPointerLocked && !chatting) {
     if (document.getElementById('turn-indicator').style.display === 'none') {
       showTurnIndicator();
     } else {
       switchTurn();
     }
   }
-  if (e.code === 'KeyI' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyI' && fpsCam.isPointerLocked && !chatting) {
     e.preventDefault();
     assetLib.toggle();
     if (assetLib.visible) {
@@ -316,7 +315,7 @@ window.addEventListener('keydown', e => {
       showToast('资产库已打开 (I 关闭)');
     }
   }
-  if (e.code === 'KeyC' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyC' && fpsCam.isPointerLocked && !chatting) {
     if (!chessUI.visible) {
       chessUI.startGame('white');
       showToast('国际象棋已开始！你执白方');
@@ -324,14 +323,14 @@ window.addEventListener('keydown', e => {
       chessUI.hide();
     }
   }
-  if (e.code === 'KeyK' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyK' && fpsCam.isPointerLocked && !chatting) {
     cardTableUI.toggle();
     if (cardTableUI.visible) {
       document.exitPointerLock();
       showToast('卡牌桌已打开 (K 关闭)');
     }
   }
-  if (e.code === 'KeyV' && isPointerLocked && !chatting) {
+  if (e.code === 'KeyV' && fpsCam.isPointerLocked && !chatting) {
     if (!voiceChat.isActive) {
       voiceChat.start((type, targetSessionId, payload) => {
         client.send({ type, target_session_id: targetSessionId, payload });
@@ -344,7 +343,7 @@ window.addEventListener('keydown', e => {
       showToast(muted ? '已静音' : '已取消静音');
     }
   }
-  if (e.code === 'Escape' && isPointerLocked) {
+  if (e.code === 'Escape' && fpsCam.isPointerLocked) {
     document.exitPointerLock();
   }
   // Enter 发送聊天
@@ -414,26 +413,7 @@ window.addEventListener('keydown', e => {
     }
   }
 });
-window.addEventListener('keyup', e => { keys[e.code] = false; });
-
-renderer.domElement.addEventListener('click', () => {
-  if (!isPointerLocked) renderer.domElement.requestPointerLock();
-});
-
-document.addEventListener('pointerlockchange', () => {
-  isPointerLocked = document.pointerLockElement === renderer.domElement;
-  if (!isPointerLocked) {
-    const ch = document.getElementById('crosshair');
-    if (ch) ch.style.display = 'none';
-  }
-});
-
-document.addEventListener('mousemove', (e) => {
-  if (!isPointerLocked) return;
-  yaw -= e.movementX * 0.002;
-  pitch -= e.movementY * 0.002;
-  pitch = Math.max(-PI_2, Math.min(PI_2, pitch));
-});
+window.addEventListener('keyup', e => { fpsCam.keys[e.code] = false; });
 
 // 抓取模式：滚轮无极旋转已抓取物件
 document.addEventListener('wheel', (e) => {
@@ -442,57 +422,6 @@ document.addEventListener('wheel', (e) => {
   const angle = e.deltaY > 0 ? 5 : -5; // 每格 5°
   editor.rotateGrabbed(angle);
 }, { passive: false });
-
-function updateCamera(delta) {
-  const speed = keys['ShiftLeft'] ? 8 : 4;
-  const forward = new THREE.Vector3();
-  camera.getWorldDirection(forward);
-  forward.y = 0; forward.normalize();
-  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-
-  velocity.set(0, 0, 0);
-  if (keys['KeyW']) velocity.add(forward);
-  if (keys['KeyS']) velocity.sub(forward);
-  if (keys['KeyA']) velocity.sub(right);
-  if (keys['KeyD']) velocity.add(right);
-
-  velocity.normalize().multiplyScalar(speed * delta);
-  camera.position.add(velocity);
-
-  // 碰撞检测 — 根据当前世界动态计算
-  const surfaceY = getSurfaceY() + 1.6; // 平台表面 + 眼高
-  const dx = camera.position.x - ISLAND_CENTER.x;
-  const dz = camera.position.z - ISLAND_CENTER.z;
-  const onIsland = Math.sqrt(dx * dx + dz * dz) <= ISLAND_TOP_RADIUS;
-
-  // 跳跃
-  if (keys['Space'] && onIsland && Math.abs(verticalVelocity) < 0.01) {
-    isJumping = true;
-    verticalVelocity = 5;
-  }
-  verticalVelocity -= 15 * delta;
-  camera.position.y += verticalVelocity * delta;
-
-  if (onIsland && camera.position.y <= surfaceY) {
-    camera.position.y = surfaceY;
-    verticalVelocity = 0;
-    isJumping = false;
-  }
-
-  // 掉下虚空 → 传送回岛面
-  if (camera.position.y < ISLAND_CENTER.y - 20) {
-    const teleportPos = new THREE.Vector3(ISLAND_CENTER.x, surfaceY, ISLAND_CENTER.z);
-    spawnTeleportBurst(teleportPos);
-    camera.position.copy(teleportPos);
-    verticalVelocity = 0;
-    isJumping = false;
-    showToast('你掉入了虚空！已传送回');
-  }
-
-  // 旋转
-  const euler = new THREE.Euler(pitch, yaw, 0, 'YXZ');
-  camera.quaternion.setFromEuler(euler);
-}
 
 // ── 模块初始化 ────────────────────────────────────────────
 
@@ -524,7 +453,7 @@ chatUI.mount((text) => {
   chatUI.addMessage(displayName, text);
   setTimeout(() => {
     chatUI.hide();
-    if (isPointerLocked) renderer.domElement.requestPointerLock();
+    if (fpsCam.isPointerLocked) renderer.domElement.requestPointerLock();
   }, 100);
 });
 presence.mount((targetSid) => {
@@ -617,7 +546,7 @@ roomState.on('room_ready', (msg) => {
   client.startPose(() => ({
     position: camera.position.toArray(),
     rotation: camera.quaternion.toArray(),
-    animation: velocity.length() > 0.1 ? 'walk' : 'idle',
+    animation: fpsCam.velocity.length() > 0.1 ? 'walk' : 'idle',
   }));
 });
 
@@ -798,7 +727,7 @@ document.getElementById('join-btn').addEventListener('click', () => {
 // ── 点击交互 ──────────────────────────────────────────────
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (!isPointerLocked) return;
+  if (!fpsCam.isPointerLocked) return;
 
   // 抓取模式
   if (editor.grabActive) {
@@ -950,108 +879,6 @@ function animatePlacement(mesh) {
   tick();
 }
 
-// ── 骰子投掷 ──────────────────────────────────────────────
-
-let _diceObjects = [];
-
-function rollDiceAt(position) {
-  const count = 2;
-  const results = [];
-  for (let i = 0; i < count; i++) {
-    const geom = new THREE.BoxGeometry(0.15, 0.15, 0.15);
-    const mats = Array(6).fill(null).map(() =>
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 })
-    );
-    _paintDiceFaces(mats);
-
-    const dice = new THREE.Mesh(geom, mats);
-    dice.position.copy(position);
-    dice.position.x += (i - 0.5) * 0.3;
-    dice.position.y += 1.5 + Math.random() * 0.5;
-    dice.castShadow = true;
-
-    dice.userData.vel = new THREE.Vector3(
-      (Math.random() - 0.5) * 2,
-      3 + Math.random() * 3,
-      (Math.random() - 0.5) * 2
-    );
-    dice.userData.angVel = new THREE.Vector3(
-      Math.random() * 15, Math.random() * 15, Math.random() * 15
-    );
-    dice.userData.result = null;
-
-    scene.add(dice);
-    _diceObjects.push(dice);
-    results.push(dice);
-  }
-
-  setTimeout(() => {
-    for (const d of results) {
-      const up = new THREE.Vector3(0, 1, 0);
-      up.applyQuaternion(d.quaternion);
-      const face = _closestFace(up);
-      d.userData.result = face;
-      _snapToFace(d, face);
-    }
-    const vals = results.map(d => d.userData.result + 1);
-    showToast(`🎲 骰子: ${vals.join(' + ')} = ${vals.reduce((a, b) => a + b, 0)}`);
-  }, 3000);
-
-  return results;
-}
-
-function _paintDiceFaces(mats) {
-  const dots = [
-    [4], [0, 8], [0, 4, 8], [0, 2, 6, 8],
-    [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8],
-  ];
-  for (let face = 0; face < 6; face++) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 64; canvas.height = 64;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, 64, 64);
-    ctx.fillStyle = '#111111';
-    for (const pos of dots[face]) {
-      const col = pos % 3;
-      const row = Math.floor(pos / 3);
-      ctx.beginPath();
-      ctx.arc(16 + col * 16, 16 + row * 16, 5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.needsUpdate = true;
-    mats[face].map = tex;
-    mats[face].needsUpdate = true;
-  }
-}
-
-function _closestFace(normal) {
-  const dirs = [
-    new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
-    new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, -1, 0),
-  ];
-  let best = 0, bestDot = -Infinity;
-  for (let i = 0; i < 6; i++) {
-    const d = normal.dot(dirs[i]);
-    if (d > bestDot) { bestDot = d; best = i; }
-  }
-  return best;
-}
-
-function _snapToFace(dice, face) {
-  const dirs = [
-    new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
-    new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, -1, 0),
-  ];
-  const q = new THREE.Quaternion().setFromUnitVectors(
-    new THREE.Vector3(0, 1, 0), dirs[face]
-  );
-  dice.quaternion.copy(q);
-}
-
 // ── 回合指示器 ─────────────────────────────────────────────
 
 let _currentTurn = 0;
@@ -1096,7 +923,7 @@ function animate() {
   const frameDelta = (now - lastFrameTime) / 1000;
   lastFrameTime = now;
 
-  updateCamera(delta);
+  fpsCam.update(delta, ISLAND_CENTER, ISLAND_TOP_RADIUS, getSurfaceY);
   avatars.tick(camera, Math.max(frameDelta, 0.016));
   if (editor.active || editor.grabActive) editor.tick();
 
@@ -1106,34 +933,13 @@ function animate() {
     const dz2 = camera.position.z - ISLAND_CENTER.z;
     const onIsland2 = Math.sqrt(dx2 * dx2 + dz2 * dz2) <= ISLAND_TOP_RADIUS;
     const onGround = Math.abs(camera.position.y - (getSurfaceY() + 1.6)) < 0.15;
-    if (velocity.length() > 0.1 && onIsland2 && onGround) {
+    if (fpsCam.velocity.length() > 0.1 && onIsland2 && onGround) {
       FootstepAudio.step();
     }
   }
 
   // 骰子物理
-  for (const dice of _diceObjects) {
-    if (!dice.userData.vel) continue;
-    dice.userData.vel.y -= 9.8 * delta;
-    dice.position.x += dice.userData.vel.x * delta;
-    dice.position.y += dice.userData.vel.y * delta;
-    dice.position.z += dice.userData.vel.z * delta;
-    dice.rotation.x += dice.userData.angVel.x * delta;
-    dice.rotation.y += dice.userData.angVel.y * delta;
-    dice.rotation.z += dice.userData.angVel.z * delta;
-
-    const surfaceY = getSurfaceY() + 0.075;
-    if (dice.position.y <= surfaceY) {
-      dice.position.y = surfaceY;
-      if (dice.userData.vel.y < -0.5) {
-        dice.userData.vel.y *= -0.3;
-        dice.userData.angVel.multiplyScalar(0.5);
-      } else {
-        dice.userData.vel.set(0, 0, 0);
-        dice.userData.angVel.multiplyScalar(0.9);
-      }
-    }
-  }
+  diceSys.tick(delta, getSurfaceY);
 
   renderer.render(scene, camera);
 }
